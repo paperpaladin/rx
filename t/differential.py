@@ -202,7 +202,7 @@ def rand_subject(rnd):
     return s
 
 
-def rx_match(pattern, subject):
+def rx_match(pattern, subject, flags=()):
     """True, False, None (rx refused: exit 2), "bound" (exit 3), or "hung".
 
     "bound" is its own answer and not a kind of refusal. rx expands `{m,n}` and
@@ -212,7 +212,8 @@ def rx_match(pattern, subject):
     to the one check that can tell whether it is reached at all.
     """
     try:
-        p = subprocess.run([RX, pattern, subject], capture_output=True, timeout=10)
+        p = subprocess.run([RX, *flags, "--", pattern, subject],
+                           capture_output=True, timeout=10)
     except subprocess.TimeoutExpired:
         return "hung"       # a linear-time engine has no excuse for this
     if p.returncode == 0:
@@ -235,7 +236,7 @@ def _alarm(signum, frame):
 signal.signal(signal.SIGALRM, _alarm)
 
 
-def re_match(pattern, subject):
+def re_match(pattern, subject, flags=0):
     """True/False, None if re rejected the pattern, "hung" if it did not return.
 
     The oracle needs a timeout for the same reason rx does not. The generator
@@ -250,7 +251,7 @@ def re_match(pattern, subject):
     """
     signal.setitimer(signal.ITIMER_REAL, 2.0)
     try:
-        return re.search(pattern, subject) is not None
+        return re.search(pattern, subject, flags) is not None
     except re.error:
         return None
     except OverflowError:
@@ -582,11 +583,81 @@ def main():
         bad.append(f"{unimpl_ok} of {len(UNIMPL)} lazy and possessive patterns "
                    f"were declined by rx; the rest were answered")
 
+    bad += fold_pass(iters, seed)
+
     for b in bad:
         print("FAIL " + b)
     if bad:
         return 1
     return 1 if failures else 0
+
+
+def swapcase_some(rnd, text):
+    """Upper-case some of the a, b and c in text. Only those three: every
+    escape the generator writes uses another letter (\\d \\w \\s \\n and
+    their capitals), so this cannot turn \\d into \\D and change what the
+    pattern means. A swapped range end is kept on purpose: `B-d` spans
+    [\\]^_` and the lowercase run, and under folding that is a real case."""
+    return "".join(ch.upper() if ch in "abc" and rnd.random() < 0.5 else ch
+                   for ch in text)
+
+
+def fold_pass(iters, seed):
+    """rx -i against re.IGNORECASE | re.ASCII over the same generator, with
+    case swapped at random in both pattern and subject.
+
+    Agreement alone would prove little here, because most generated cases
+    answer the same with or without folding. `mattered` counts the compared
+    cases where re's answer changes when IGNORECASE is dropped, and the pass
+    refuses to report green unless enough of those were compared."""
+    global ALPHABET
+    rnd = random.Random(seed + 1)
+    flags = re.IGNORECASE | re.ASCII
+    # Letter-heavy for this pass only. With the main alphabet, half of it not
+    # letters, folding changed re's answer in under 3% of cases even with
+    # whole subjects upper-cased (73 of 2652), because most generated
+    # patterns match through '.', \w, digits or the empty string.
+    saved, ALPHABET = ALPHABET, "abcab\n"
+    agree = mattered = matched = 0
+    fails = []
+    for _ in range(iters):
+        pat = swapcase_some(rnd, rand_pattern(rnd)[0])
+        # Half the subjects wholly upper-cased. Swapping letters one at a
+        # time in both strings left a case-sensitive search giving the same
+        # answer 98% of the time: 54 of 2656 when measured, which the floor
+        # below refused.
+        subj = rand_subject(rnd)
+        subj = subj.upper() if rnd.random() < 0.5 else swapcase_some(rnd, subj)
+        want = re_match(pat, subj, flags)
+        if want == "hung" or want is None:
+            continue
+        got = rx_match(pat, subj, ("-i",))
+        if got == "bound":
+            continue
+        if got != want:
+            fails.append((pat, subj, want, got))
+            continue
+        agree += 1
+        matched += bool(want)
+        if re_match(pat, subj) not in (want, "hung"):
+            mattered += 1
+    ALPHABET = saved
+    print(f"-i: {agree} agree, {len(fails)} disagree against re.I|re.A; "
+          f"folding changed re's answer in {mattered}, {matched} matched")
+    for pat, subj, want, got in fails[:10]:
+        print(f"  -i mismatch: pattern={pat!r} subject={subj!r} re={want} rx={got}")
+    bad = []
+    if fails:
+        bad.append(f"{len(fails)} -i cases disagree with re.IGNORECASE|re.ASCII")
+    if agree < iters * 0.7:
+        bad.append(f"-i: only {agree} of {iters} cases were compared")
+    # Measured 226 of 2682 at seed 0. The floor is a count of cases that
+    # could tell folding from not folding, not a ratio to beat: 3% of the
+    # iterations, 90 at the default 3000.
+    if mattered < iters * 0.03:
+        bad.append(f"-i: folding changed the answer in only {mattered} of "
+                   f"{agree} compared cases, so agreement says little about -i")
+    return bad
 
 
 if __name__ == "__main__":
