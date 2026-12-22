@@ -85,6 +85,33 @@ static int esc_char(int e) {
 
 static Node *parse_alt(void);
 
+// -i, folded here at parse time and never seen by the VM: a letter becomes a
+// two-member class and a class gains the other case of every letter in it, so
+// a case-insensitive program runs exactly as fast as any other. ASCII only,
+// because rx matches bytes: the semantics are re.IGNORECASE | re.ASCII, and
+// that is what t/differential.py holds it to. Without re.ASCII, Python also
+// folds the Kelvin sign into k and long s into s, which no byte engine can.
+static bool icase;
+
+static void cls_fold(unsigned char *b) {
+  for (int c = 'a'; c <= 'z'; c++)
+    if (cls_get(b, c) || cls_get(b, c - 32)) { cls_set(b, c); cls_set(b, c - 32); }
+}
+
+// A literal character, which under -i is a class when it is a letter.
+static Node *lit(int c) {
+  int lo = c | 32;
+  if (icase && lo >= 'a' && lo <= 'z') {
+    Node *n = nd(N_CLASS);
+    cls_set(n->cls, lo);
+    cls_set(n->cls, lo - 32);
+    return n;
+  }
+  Node *n = nd(N_CHAR);
+  n->c = c;
+  return n;
+}
+
 // [^a-z0-9\d]
 static Node *parse_class(void) {
   Node *n = nd(N_CLASS);
@@ -125,6 +152,11 @@ static Node *parse_class(void) {
   if (*pat != ']') { fail("unterminated ["); return n; }
   pat++;
   if (!any) { fail("empty character class"); return n; }
+
+  // Fold BEFORE negating. Python's [^a] under IGNORECASE does not match 'A',
+  // because 'A' folds into the set the ^ excludes; folding after the ^ would
+  // add 'A' back to the complement and say it does.
+  if (icase) cls_fold(n->cls);
 
   if (negate) {
     for (int i = 0; i < 32; i++) n->cls[i] = ~n->cls[i];
@@ -210,9 +242,7 @@ static Node *parse_atom(void) {
       pat++;
       return n;
     }
-    Node *n = nd(N_CHAR);
-    n->c = esc_char(*pat++);
-    return n;
+    return lit(esc_char(*pat++));
   }
   if (*pat == '*' || *pat == '+' || *pat == '?') { fail("nothing to repeat"); return nd(N_EMPTY); }
   if (*pat == '{') {
@@ -224,9 +254,7 @@ static Node *parse_atom(void) {
   }
   if (!*pat || *pat == ')' || *pat == '|') return nd(N_EMPTY);
 
-  Node *n = nd(N_CHAR);
-  n->c = (unsigned char)*pat++;
-  return n;
+  return lit((unsigned char)*pat++);
 }
 
 // At most ONE quantifier per atom, which is Python's rule and was not rx's.
@@ -543,13 +571,22 @@ static bool rx_compile(const char *p) {
 
 int main(int argc, char **argv) {
   if (argc < 2) {
-    fprintf(stderr, "usage: rx PATTERN [TEXT]      exit 0 if it matches\n"
-                    "       rx -g PATTERN < FILE   print matching lines\n");
+    fprintf(stderr, "usage: rx [-i] PATTERN [TEXT]      exit 0 if it matches\n"
+                    "       rx -g [-i] PATTERN < FILE   print matching lines\n"
+                    "       -i: ASCII case-insensitive; -- ends the options\n");
     return 2;
   }
 
-  bool grep = !strcmp(argv[1], "-g");
-  const char *p = grep ? argv[2] : argv[1];
+  bool grep = false;
+  int ai = 1;
+  for (; ai < argc; ai++) {
+    if (!strcmp(argv[ai], "-g")) grep = true;
+    else if (!strcmp(argv[ai], "-i")) icase = true;
+    else if (!strcmp(argv[ai], "--")) { ai++; break; }
+    else break;
+  }
+  if (ai >= argc) { fprintf(stderr, "rx: no pattern given\n"); return 2; }
+  const char *p = argv[ai];
 
   if (!rx_compile(p)) {
     // Two different refusals, and they are not the same event. Exit 2 is "that
@@ -576,6 +613,6 @@ int main(int argc, char **argv) {
     return found;
   }
 
-  if (argc < 3) { fprintf(stderr, "rx: no text given\n"); return 2; }
-  return rx_search(argv[2]) ? 0 : 1;
+  if (ai + 1 >= argc) { fprintf(stderr, "rx: no text given\n"); return 2; }
+  return rx_search(argv[ai + 1]) ? 0 : 1;
 }
