@@ -245,8 +245,25 @@ and `{,}` forms, `|`, grouping, character classes with ranges and negation,
 Exit status is 0 for a match, 1 for no match, 2 for a pattern that is not a
 pattern, and 3 for a valid pattern whose expansion exceeds 10000 instructions.
 
-Not supported, newline division: `re.MULTILINE` and `re.DOTALL`. There are no
-flags at all, so there is no way to ask for them, and the differential harness
+`-i` matches case-insensitively, ASCII letters only: `re.IGNORECASE |
+re.ASCII`, and that is the flag pair the harness compares it against. It is
+folded at parse time, a letter into a two-member class and a class into its
+closure under case, so the VM never sees it and runs no slower. The class is
+folded before `^` is applied, because Python's `[^a]` under IGNORECASE does not
+match `A`. Without `re.ASCII`, Python also folds the Kelvin sign into `k` and
+long s into `s`, which a byte engine cannot do and does not claim. `--` ends
+the options, for a pattern that starts with `-`.
+
+The harness runs a second pass for `-i` over the same generator, with a
+letter-heavy alphabet and case swapped at random. Agreement there is only worth
+something on cases where folding changes `re`'s answer, so the pass counts
+those and fails below 3% of its iterations (226 of 2682 at seed 0). With the
+main alphabet it was 73, which is how the alphabet came to be changed. Four
+mutants, each watched red: folding after the `^`, literals not folded, classes
+not folded, and `-i` ignored.
+
+Not supported, newline division: `re.MULTILINE` and `re.DOTALL`. `-i` is the
+only flag, so there is no way to ask for them, and the differential harness
 is correct only because it asks `re` for neither. `\A`, `\Z` and `\b` are
 absent as well, so there is no way to spell "end of string, and not before a
 trailing newline" either.

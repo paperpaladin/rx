@@ -144,9 +144,17 @@ only interesting property this engine has, so the answer is no.
             deleting the second-quantifier refusals still refuses, because
             the leftover `*` or `?` lands at atom position and hits "nothing
             to repeat" there.
-- [ ] 07 case-insensitive matching, folded at compile time into the class bitmaps
+- [x] 07 case-insensitive matching, folded at compile time into the class bitmaps
       why: zero runtime cost if done at compile time, and the fuzzer can
            compare against `re.IGNORECASE` for free
+      done: `-i`, folded in the parser: a letter becomes a two-member class,
+           a bracket class gains the other case of each letter before `^`.
+           The oracle is `re.IGNORECASE | re.ASCII`, not IGNORECASE alone,
+           because rx is a byte engine and Python's Unicode folding maps the
+           Kelvin sign to k. Not quite "for free": a second pass with a
+           letter-heavy alphabet, since on the main one folding decided
+           only 73 of 2652 answers. 226 of 2682 at seed 0, floor 90. Four
+           mutants watched red.
 - [ ] 08 run the fuzzer under ASan and UBSan; the parser eats arbitrary bytes
 - [ ] 09 shrinking in the fuzzer: on a disagreement, minimise the pattern and
       subject before printing them
